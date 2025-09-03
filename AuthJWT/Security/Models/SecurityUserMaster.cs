@@ -15,6 +15,8 @@ namespace AuthJWT.Models
         public string UserName { get; set; } = string.Empty;
         [Column("password")]
         public string Password { get; set; } = string.Empty;
+        [Column("role")]
+        public string role { get; set; } = string.Empty;
         [JsonIgnore]
         [Column("refresh_token")]
         public string? refreshToken { get; set; }

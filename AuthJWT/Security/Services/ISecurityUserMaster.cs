@@ -7,6 +7,10 @@ using AuthJWT.Security.DTO;
 using Microsoft.IdentityModel.Tokens;
 using AuthJWT.Data;
 using AuthJWT.Models;
+using Azure.Core;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 
 namespace AuthJWT.Services
 {
@@ -14,7 +18,8 @@ namespace AuthJWT.Services
     {
         Task<bool> AddUser(AddUserDTO user);
 
-        Task<string> Login(AddSecurityUserMaster user);
+        Task<TokenResponseDto?> Login(AddSecurityUserMaster user);
+        Task<TokenResponseDto?> RefreshTokensAsync(RefreshTokenRequestDto request);
     }
     public class SecUserService : ISecUserService{
 
@@ -27,54 +32,121 @@ namespace AuthJWT.Services
             _Context = context;
         }
 
-        public async Task<bool> AddUser(AddUserDTO user)
+        public async Task<bool> AddUser(AddUserDTO User)
         {
-            bool isSuccess = false;
-            if(!user.Equals(null)){
-                SecurityUserMaster save = new SecurityUserMaster{
-                    UserName = user.Email,
-                    Password = user.Password,
 
-                };
-                _Context.sec_user_m.Add(save);
-                _Context.SaveChanges();
-                isSuccess = true;
-            }
-
-            
-            return isSuccess;
-        }
-        public async Task<string> Login(AddSecurityUserMaster user)
-        {
-            var userinfo = _Context.sec_user_m.SingleOrDefault(x => x.UserName == user.UserName);
-            if (userinfo == null) { return "user not found"; }
-            // if (userinfo == null || !BCrypt.Net.BCrypt.Verify(user.Password, userinfo.Password))
-            if (userinfo == null || !user.Password.Equals(userinfo.Password))
+            if (await _Context.sec_user_m.AnyAsync(u => u.UserName == User.Email))
             {
-                return "Username or password is incorrect";
+                return false;
             }
-            string token = CreateToken(user);
-            return token;
+
+            var user = new SecurityUserMaster();
+            var hashedPassword = new PasswordHasher<SecurityUserMaster>()
+                .HashPassword(user, User.Password);
+
+            user.UserName = User.Email;
+            user.Password = hashedPassword;
+
+            _Context.sec_user_m.Add(user);
+            await _Context.SaveChangesAsync();
+
+            return true;
+        }
+        public async Task<TokenResponseDto?> Login(AddSecurityUserMaster request)
+        {
+            //var userinfo = _Context.sec_user_m.SingleOrDefault(x => x.UserName == user.UserName);
+            //if (userinfo == null) { return "user not found"; }
+            //// if (userinfo == null || !BCrypt.Net.BCrypt.Verify(user.Password, userinfo.Password))
+            //if (userinfo == null || !user.Password.Equals(userinfo.Password))
+            //{
+            //    return "Username or password is incorrect";
+            //}
+            //string token = CreateToken(user);
+            //return token;
+            var user = await _Context.sec_user_m.FirstOrDefaultAsync(u => u.UserName == request.UserName);
+            if (user is null)
+            {
+                return null;
+            }
+            if (new PasswordHasher<SecurityUserMaster>().VerifyHashedPassword(user, user.Password, request.Password)
+                == PasswordVerificationResult.Failed)
+            {
+                return null;
+            }
+
+            return await CreateTokenResponse(user);
 
         }
+        private async Task<TokenResponseDto> CreateTokenResponse(SecurityUserMaster? user)
+        {
+            return new TokenResponseDto
+            {
+                AccessToken = CreateToken(user),
+                RefreshToken = await GenerateAndSaveRefreshTokenAsync(user)
+            };
+        }
 
-        private string CreateToken(AddSecurityUserMaster user)
+
+        private async Task<string> GenerateAndSaveRefreshTokenAsync(SecurityUserMaster user)
+        {
+            var refreshToken = GenerateRefreshToken();
+            user.refreshToken = refreshToken;
+            user.tokenExpires = DateTime.UtcNow.AddDays(7);
+            await _Context.SaveChangesAsync();
+            return refreshToken;
+        }
+
+        private string GenerateRefreshToken()
+        {
+            var randomNumber = new byte[32];
+            using var rng = RandomNumberGenerator.Create();
+            rng.GetBytes(randomNumber);
+            return Convert.ToBase64String(randomNumber);
+        }
+
+        private string CreateToken(SecurityUserMaster user)
         {
 
-            var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(
-                _configuration.GetSection("AppSettings:Token").Value!));
+            var claims = new List<Claim>
+            {
+                new Claim(ClaimTypes.Name, user.UserName),
+                new Claim(ClaimTypes.NameIdentifier, user.id.ToString()),
+                new Claim(ClaimTypes.Role, user.role)
+            };
+            var key = new SymmetricSecurityKey(
+                Encoding.UTF8.GetBytes(_configuration.GetValue<string>("AppSettings:Token")!));
 
-            var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha512Signature);
+            var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha512);
 
-            var token = new JwtSecurityToken(
-                    // claims: claims,vi
-                    expires: DateTime.Now.AddMilliseconds(30),
-                    signingCredentials: creds
-                );
+            var tokenDescriptor = new JwtSecurityToken(
+                issuer: _configuration.GetValue<string>("AppSettings:Issuer"),
+                audience: _configuration.GetValue<string>("AppSettings:Audience"),
+                claims: claims,
+                expires: DateTime.UtcNow.AddDays(1),
+                signingCredentials: creds
+            );
 
-            var jwt = new JwtSecurityTokenHandler().WriteToken(token);
+            return new JwtSecurityTokenHandler().WriteToken(tokenDescriptor);
+        }
 
-            return jwt;
+        public async Task<TokenResponseDto?> RefreshTokensAsync(RefreshTokenRequestDto request)
+        {
+            var user = await ValidateRefreshTokenAsync(request.UserId, request.RefreshToken);
+            if (user is null)
+                return null;
+
+            return await CreateTokenResponse(user);
+        }
+        private async Task<SecurityUserMaster?> ValidateRefreshTokenAsync(int userId, string refreshToken)
+        {
+            var user = await _Context.sec_user_m.FindAsync(userId);
+            if (user is null || user.refreshToken != refreshToken
+                || user.tokenExpires <= DateTime.UtcNow)
+            {
+                return null;
+            }
+
+            return user;
         }
     }
     

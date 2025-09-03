@@ -85,6 +85,11 @@ namespace AuthJWT.Migrations
                         .HasColumnType("nvarchar(max)")
                         .HasColumnName("refresh_token");
 
+                    b.Property<string>("role")
+                        .IsRequired()
+                        .HasColumnType("nvarchar(max)")
+                        .HasColumnName("role");
+
                     b.Property<int>("staff_id")
                         .HasColumnType("int")
                         .HasColumnName("staff_id");
